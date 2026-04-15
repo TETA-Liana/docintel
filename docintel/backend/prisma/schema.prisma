@@ -1,0 +1,368 @@
+// ============================================================
+// AI-Powered Document Intelligence Platform - Prisma Schema
+// ============================================================
+// Vector embeddings use the pgvector extension. Prisma does not
+// yet have first-class vector type support, so the `embedding`
+// column is declared as `Unsupported("vector(1536)")` and all
+// reads/writes/similarity search against it go through raw SQL
+// in `services/vector.service.js`. Everything else uses the
+// normal Prisma client.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [vector]
+}
+
+generator json {
+  provider = "prisma-client-js"
+}
+
+// ------------------------------------------------------------
+// ENUMS
+// ------------------------------------------------------------
+
+enum PlatformRole {
+  PLATFORM_ADMIN // Anthropic/company-side super admin: sees all workspaces, global analytics
+  USER
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+enum WorkspacePlan {
+  FREE
+  PRO
+  ENTERPRISE
+}
+
+enum DocumentStatus {
+  PENDING
+  PROCESSING
+  READY
+  FAILED
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+  SYSTEM
+}
+
+enum UsageEventType {
+  DOCUMENT_UPLOAD
+  DOCUMENT_PROCESSED
+  EMBEDDING_GENERATED
+  SUMMARY_GENERATED
+  CHAT_MESSAGE
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+// ------------------------------------------------------------
+// USER & AUTH
+// ------------------------------------------------------------
+
+model User {
+  id              String       @id @default(uuid())
+  email           String       @unique
+  passwordHash    String
+  name            String
+  platformRole    PlatformRole @default(USER)
+  isActive        Boolean      @default(true)
+  lastLoginAt     DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  memberships       WorkspaceMember[]
+  uploadedDocuments Document[]        @relation("UploadedBy")
+  conversations     Conversation[]
+  messages          Message[]
+  refreshTokens     RefreshToken[]
+  passwordResets    PasswordResetToken[]
+  auditLogs         AuditLog[]
+  usageEvents       UsageEvent[]
+  invitationsSent   Invitation[]      @relation("InvitedBy")
+  apiKeys           ApiKey[]
+
+  @@index([platformRole])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revoked   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model PasswordResetToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+// ------------------------------------------------------------
+// WORKSPACE / TEAM (RBAC lives here)
+// ------------------------------------------------------------
+
+model Workspace {
+  id          String        @id @default(uuid())
+  name        String
+  slug        String        @unique
+  plan        WorkspacePlan @default(FREE)
+
+  // Simple monthly quotas enforced by rateLimit.middleware.js + usage.service.js
+  monthlyDocumentQuota   Int @default(50)
+  monthlyChatMessageQuota Int @default(500)
+
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  members       WorkspaceMember[]
+  documents     Document[]
+  conversations Conversation[]
+  invitations   Invitation[]
+  usageEvents   UsageEvent[]
+  auditLogs     AuditLog[]
+  apiKeys       ApiKey[]
+
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id          String        @id @default(uuid())
+  workspaceId String
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role        WorkspaceRole @default(MEMBER)
+  joinedAt    DateTime      @default(now())
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+  @@map("workspace_members")
+}
+
+model Invitation {
+  id          String           @id @default(uuid())
+  workspaceId String
+  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  email       String
+  role        WorkspaceRole    @default(MEMBER)
+  token       String           @unique
+  status      InvitationStatus @default(PENDING)
+  invitedById String
+  invitedBy   User             @relation("InvitedBy", fields: [invitedById], references: [id])
+  expiresAt   DateTime
+  createdAt   DateTime         @default(now())
+
+  @@index([workspaceId])
+  @@index([email])
+  @@map("invitations")
+}
+
+// API keys for programmatic access to the platform API (separate
+// rate-limit bucket from interactive/browser usage).
+model ApiKey {
+  id          String    @id @default(uuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdById String
+  createdBy   User      @relation(fields: [createdById], references: [id])
+  name        String
+  keyPrefix   String    // first 8 chars shown in UI, e.g. "sk_live_"
+  keyHash     String    @unique // sha256 of the full key; the raw key is shown once at creation
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId])
+  @@map("api_keys")
+}
+
+// ------------------------------------------------------------
+// DOCUMENTS
+// ------------------------------------------------------------
+
+model Document {
+  id             String         @id @default(uuid())
+  workspaceId    String
+  workspace      Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  uploadedById   String
+  uploadedBy     User           @relation("UploadedBy", fields: [uploadedById], references: [id])
+
+  originalName   String
+  storagePath    String
+  mimeType       String
+  sizeBytes      Int
+  pageCount      Int?
+
+  status         DocumentStatus @default(PENDING)
+  processingError String?
+
+  summary        String?
+  summaryModel   String?
+
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  chunks         DocumentChunk[]
+  conversationDocuments ConversationDocument[]
+
+  @@index([workspaceId, status])
+  @@index([uploadedById])
+  @@map("documents")
+}
+
+model DocumentChunk {
+  id          String   @id @default(uuid())
+  documentId  String
+  document    Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  chunkIndex  Int
+  content     String
+  tokenCount  Int
+  pageNumber  Int?
+
+  // vector(1536) — matches OpenAI text-embedding-3-small dimensionality.
+  // Declared unsupported; all access goes through raw SQL (see vector.service.js).
+  embedding   Unsupported("vector(1536)")?
+
+  createdAt   DateTime @default(now())
+
+  @@unique([documentId, chunkIndex])
+  @@index([documentId])
+  @@map("document_chunks")
+}
+
+// ------------------------------------------------------------
+// CHAT / RAG
+// ------------------------------------------------------------
+
+model Conversation {
+  id          String    @id @default(uuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User      @relation(fields: [userId], references: [id])
+  title       String    @default("New conversation")
+
+  // A conversation can be scoped to one or more documents (many-to-many),
+  // or left unscoped to search across the whole workspace.
+  documents   ConversationDocument[]
+  messages    Message[]
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([workspaceId, userId])
+  @@map("conversations")
+}
+
+model ConversationDocument {
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  documentId     String
+  document       Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, documentId])
+  @@map("conversation_documents")
+}
+
+model Message {
+  id             String      @id @default(uuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId         String?
+  user           User?        @relation(fields: [userId], references: [id])
+
+  role           MessageRole
+  content        String
+
+  // Array of { documentId, documentName, chunkId, chunkIndex, pageNumber, snippet, score }
+  citations      Json?
+
+  promptTokens     Int?
+  completionTokens Int?
+  model            String?
+
+  createdAt      DateTime    @default(now())
+
+  @@index([conversationId])
+  @@map("messages")
+}
+
+// ------------------------------------------------------------
+// USAGE ANALYTICS & RATE LIMITING
+// ------------------------------------------------------------
+
+// One row per billable/trackable action. Aggregated by usage.service.js
+// for both the admin analytics dashboard and monthly quota enforcement.
+model UsageEvent {
+  id          String         @id @default(uuid())
+  workspaceId String
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String?
+  user        User?          @relation(fields: [userId], references: [id])
+
+  type        UsageEventType
+  tokensUsed  Int            @default(0)
+  costEstimateUsd Decimal    @default(0) @db.Decimal(10, 4)
+  metadata    Json?
+
+  createdAt   DateTime       @default(now())
+
+  @@index([workspaceId, type, createdAt])
+  @@map("usage_events")
+}
+
+// ------------------------------------------------------------
+// AUDIT LOG
+// ------------------------------------------------------------
+
+model AuditLog {
+  id          String     @id @default(uuid())
+  workspaceId String?
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  userId      String?
+  user        User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  action      String
+  entityType  String
+  entityId    String?
+  details     Json?
+  ipAddress   String?
+
+  createdAt   DateTime   @default(now())
+
+  @@index([workspaceId])
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}

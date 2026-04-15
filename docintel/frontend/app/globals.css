@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html { scroll-behavior: smooth; }
+body { @apply bg-paper-50 text-ink-800 font-sans antialiased; }
+h1, h2, h3, .font-display { font-family: "Source Serif 4", serif; }
+.font-mono-data { font-family: "IBM Plex Mono", monospace; }
+
+.btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+}
+.btn-primary { @apply btn bg-brand-500 text-white hover:bg-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-300 focus:ring-offset-2; }
+.btn-secondary { @apply btn bg-white text-ink-700 border border-ink-200 hover:bg-ink-50 focus:outline-none focus:ring-2 focus:ring-ink-300; }
+.btn-danger { @apply btn bg-red-600 text-white hover:bg-red-700; }
+.btn-ghost { @apply btn text-ink-600 hover:bg-ink-100; }
+
+.card { @apply bg-white rounded-xl border border-ink-100 shadow-sm; }
+.input { @apply w-full rounded-lg border border-ink-200 px-3 py-2 text-sm text-ink-800 placeholder:text-ink-400 focus:outline-none focus:ring-2 focus:ring-brand-300 focus:border-transparent; }
+.label { @apply block text-sm font-medium text-ink-700 mb-1; }
+.badge { @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium; }
+
+/* Citation chip: the signature interaction of the product - a numbered
+   highlight mark that links a chat answer back to its exact source passage. */
+.citation-chip {
+  @apply inline-flex h-4 min-w-4 items-center justify-center rounded px-1 text-[10px] font-mono-data font-semibold leading-none;
+  background-color: theme('colors.highlight.300');
+  color: theme('colors.ink.900');
+  transform: translateY(-4px);
+  cursor: pointer;
+}
+.citation-chip:hover { background-color: theme('colors.highlight.400'); }
